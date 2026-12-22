@@ -5,6 +5,7 @@ import { motion, useReducedMotion } from "motion/react"
 import { Select } from "@base-ui/react/select"
 import { sendServiceEnquiry } from "@/app/actions"
 import { trackLead } from "@/components/MetaPixel"
+import { newEventId } from "@/lib/meta"
 import { ENQUIRY_SERVICES, isEnquiryService } from "@/lib/enquiry"
 import { business } from "@/lib/site"
 
@@ -117,12 +118,18 @@ export function ServiceEnquiry() {
 
     setPending(true)
     setSendError(null)
-    const result = await sendServiceEnquiry({ ...form, company })
+    // Same id on the browser event and the server's Conversions API copy.
+    const eventId = newEventId()
+    const result = await sendServiceEnquiry({ ...form, company, eventId })
     setPending(false)
     if (result.ok) {
       // Same honeypot caveat as the main form.
       if (!company.trim()) {
-        trackLead({ form: "Additional work enquiry", service: form.service })
+        trackLead({
+          form: "Additional work enquiry",
+          service: form.service,
+          eventId,
+        })
       }
       setSent(true)
     } else setSendError(result.error)

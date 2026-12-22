@@ -4,11 +4,7 @@ import { useEffect, useRef } from "react"
 import { usePathname } from "next/navigation"
 import Script from "next/script"
 
-// Not a secret: the pixel id is visible in the page source of every site that
-// runs one, and Meta identifies the account by it rather than authenticating
-// with it. Kept here instead of in an env var so a deploy cannot silently lose
-// it and leave the ad spend untracked.
-const PIXEL_ID = "663031569543244"
+import { META_PIXEL_ID as PIXEL_ID } from "@/lib/meta"
 
 declare global {
   interface Window {
@@ -49,12 +45,25 @@ declare global {
  * Carries no personal information on purpose — see `autoConfig` above. The
  * labels only say which form it was and, for the add-on form, which trade,
  * which is enough to break the reporting down in Events Manager.
+ *
+ * `eventId` is the same id the server sends with its own copy of this Lead
+ * through the Conversions API. Meta matches the pair on event name plus id
+ * and counts one conversion; drop it and every submission is counted twice.
  */
-export function trackLead(detail: { form: string; service?: string }) {
-  window.fbq?.("track", "Lead", {
-    content_name: detail.form,
-    ...(detail.service ? { content_category: detail.service } : {}),
-  })
+export function trackLead(detail: {
+  form: string
+  service?: string
+  eventId: string
+}) {
+  window.fbq?.(
+    "track",
+    "Lead",
+    {
+      content_name: detail.form,
+      ...(detail.service ? { content_category: detail.service } : {}),
+    },
+    { eventID: detail.eventId },
+  )
 }
 
 export function MetaPixel() {

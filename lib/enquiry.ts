@@ -20,6 +20,8 @@ export type EnquiryInput = {
   phone: string
   // Honeypot — hidden from real users, bots fill it in.
   company?: string
+  // Shared with the browser's own Lead event so Meta counts one conversion.
+  eventId?: string
 }
 
 export type EnquiryResult = { ok: true } | { ok: false; error: string }

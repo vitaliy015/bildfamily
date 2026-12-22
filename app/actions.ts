@@ -1,7 +1,9 @@
 "use server"
 
 import { Resend } from "resend"
+import { cookies, headers } from "next/headers"
 import { business } from "@/lib/site"
+import { META_PIXEL_ID } from "@/lib/meta"
 import {
   isEnquiryService,
   type EnquiryInput,
@@ -31,12 +33,104 @@ export type LeadInput = {
   message: string
   // Honeypot — hidden from real users, bots fill it in.
   company?: string
+  // Shared with the browser's own Lead event so Meta counts one conversion.
+  eventId?: string
 }
 
 export type LeadResult = { ok: true } | { ok: false; error: string }
 
 // Never surface internal failures to the visitor — give them a way to reach us.
 const GENERIC_ERROR = `Something went wrong sending your request. Please call ${business.phone} — we'll pick up.`
+
+/* ────────────────────────────────────────────────────────────────────────────
+   Meta Conversions API.
+
+   The browser pixel already reports these leads, so why send them twice: a
+   content blocker, Safari's tracking protection or a corporate proxy stops
+   the pixel outright, and for those visitors the ad account never learns the
+   click turned into a quote request. The owner's own Chrome blocks it — the
+   console shows ERR_BLOCKED_BY_CLIENT on connect.facebook.net. This call
+   leaves from the server, where nothing can block it.
+
+   Both copies carry the same `event_id`, so Meta keeps one conversion rather
+   than counting each submission twice. See newEventId in lib/meta.ts.
+
+   What is deliberately NOT sent: the visitor's name, email or phone. Meta
+   accepts them hashed and matching would be better for it, but the privacy
+   policy tells visitors their contact details are not passed to Meta, and
+   that promise is worth more than the matching. The identifiers below —
+   Meta's own _fbp / _fbc cookies, the IP and the user agent — are enough for
+   the event to be accepted.
+   ──────────────────────────────────────────────────────────────────────── */
+
+const CAPI_URL = `https://graph.facebook.com/v21.0/${META_PIXEL_ID}/events`
+
+type CapiLead = {
+  eventId: string
+  contentName: string
+  contentCategory?: string
+}
+
+async function sendCapiLead(label: string, lead: CapiLead): Promise<void> {
+  const token = process.env.META_CAPI_TOKEN
+  // Not configured is a normal state, not a failure: the browser pixel still
+  // reports the lead on its own, so this stays quiet.
+  if (!token) return
+
+  try {
+    const [h, c] = await Promise.all([headers(), cookies()])
+
+    // x-forwarded-for is a list, client first, proxies appended.
+    const ip = (h.get("x-forwarded-for") || "").split(",")[0].trim()
+    const userAgent = h.get("user-agent") || ""
+    const fbp = c.get("_fbp")?.value
+    const fbc = c.get("_fbc")?.value
+
+    // Meta rejects an event with no way at all to attribute it.
+    if (!ip && !userAgent && !fbp && !fbc) return
+
+    const res = await fetch(CAPI_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // The form must not hang on Meta being slow. Two and a half seconds is
+      // past their normal response and well inside what a submit can absorb.
+      signal: AbortSignal.timeout(2500),
+      body: JSON.stringify({
+        access_token: token,
+        data: [
+          {
+            event_name: "Lead",
+            event_time: Math.floor(Date.now() / 1000),
+            event_id: lead.eventId,
+            action_source: "website",
+            event_source_url: h.get("referer") || undefined,
+            user_data: {
+              ...(ip ? { client_ip_address: ip } : {}),
+              ...(userAgent ? { client_user_agent: userAgent } : {}),
+              ...(fbp ? { fbp } : {}),
+              ...(fbc ? { fbc } : {}),
+            },
+            custom_data: {
+              content_name: lead.contentName,
+              ...(lead.contentCategory
+                ? { content_category: lead.contentCategory }
+                : {}),
+            },
+          },
+        ],
+      }),
+    })
+
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "")
+      console.error(`[${label}] Conversions API rejected the event:`, res.status, detail.slice(0, 400))
+    }
+  } catch (err) {
+    // The lead is already in the inbox by this point. Reporting it to Meta is
+    // best-effort and must never turn a delivered lead into an error screen.
+    console.error(`[${label}] Conversions API call failed:`, err)
+  }
+}
 
 // User input lands inside an HTML email, so escape it.
 function escapeHtml(value: string): string {
@@ -139,6 +233,13 @@ export async function sendLead(input: LeadInput): Promise<LeadResult> {
     if (error) {
       console.error("[sendLead] Resend rejected the email:", error, { name, phone, email })
       return { ok: false, error: GENERIC_ERROR }
+    }
+
+    if (input.eventId) {
+      await sendCapiLead("sendLead", {
+        eventId: input.eventId,
+        contentName: "Bathroom quote request",
+      })
     }
 
     return { ok: true }
@@ -256,6 +357,14 @@ export async function sendServiceEnquiry(
     if (error) {
       console.error("[sendServiceEnquiry] Resend rejected the email:", error, { service, phone, email })
       return { ok: false, error: GENERIC_ERROR }
+    }
+
+    if (input.eventId) {
+      await sendCapiLead("sendServiceEnquiry", {
+        eventId: input.eventId,
+        contentName: "Additional work enquiry",
+        contentCategory: service,
+      })
     }
 
     return { ok: true }
